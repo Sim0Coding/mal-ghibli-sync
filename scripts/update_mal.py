@@ -31,11 +31,13 @@ GENRE_SHORT_MAP = {
 
 
 def css_escape(text: str) -> str:
+    """Escape special characters for safe CSS string values."""
     cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
     return cleaned.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def truncate(text: str, max_len: int = 25) -> str:
+    """Shorten long titles so they fit cleanly in the sidebar card."""
     cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(cleaned) <= max_len:
         return cleaned
@@ -43,17 +45,28 @@ def truncate(text: str, max_len: int = 25) -> str:
 
 
 def upgrade_cover_url(url: str) -> str:
+    """Convert MAL thumbnail URLs into full-resolution .jpg cover URLs."""
     if not url:
         return ""
     parsed = urlsplit(url.strip())
-    clean_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}" if parsed.scheme else url.split("?")[0]
+    clean_url = (
+        f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+        if parsed.scheme
+        else url.split("?")[0]
+    )
     clean_url = re.sub(r"/r/\d+x\d+/", "/", clean_url)
-    clean_url = re.sub(r"(\d+)[tv]\.(jpg|jpeg|png|webp)$", r"\1.\2", clean_url, flags=re.IGNORECASE)
+    clean_url = re.sub(
+        r"(\d+)[tv]\.(jpg|jpeg|png|webp)$",
+        r"\1.\2",
+        clean_url,
+        flags=re.IGNORECASE,
+    )
     clean_url = re.sub(r"\.(webp|jpeg)$", ".jpg", clean_url, flags=re.IGNORECASE)
     return clean_url
 
 
 def shorten_genre(name: str) -> str:
+    """Format genre names to fit evenly around the radar chart vertices."""
     if name in GENRE_SHORT_MAP:
         return GENRE_SHORT_MAP[name]
     upper = name.upper()
@@ -63,25 +76,36 @@ def shorten_genre(name: str) -> str:
 
 
 def request_with_retry(url: str, max_retries: int = 4) -> requests.Response:
+    """Perform an HTTP GET with exponential backoff for transient errors."""
+    last_response = None
     for attempt in range(max_retries):
         resp = requests.get(url, headers=HEADERS, timeout=25)
+        last_response = resp
         if resp.status_code == 200:
             return resp
         if resp.status_code in (429, 500, 502, 503, 504):
             wait = 2 ** (attempt + 1)
-            print(f"Retry {attempt + 1}/{max_retries} for {url} (HTTP {resp.status_code}) in {wait}s...")
+            print(
+                f"Retry {attempt + 1}/{max_retries} for {url} "
+                f"(HTTP {resp.status_code}) in {wait}s..."
+            )
             time.sleep(wait)
             continue
         resp.raise_for_status()
-    resp.raise_for_status()
-    return resp
+    if last_response is not None:
+        last_response.raise_for_status()
+    raise RuntimeError(f"Failed to fetch {url}")
 
 
 def fetch_anime_list(username: str) -> list[dict]:
+    """Fetch all public anime list entries for the given MAL username."""
     items = []
     offset = 0
     while True:
-        url = f"https://myanimelist.net/animelist/{username}/load.json?status=7&offset={offset}"
+        url = (
+            f"https://myanimelist.net/animelist/{username}/load.json"
+            f"?status=7&offset={offset}"
+        )
         resp = request_with_retry(url)
         batch = resp.json()
         if not isinstance(batch, list) or not batch:
@@ -96,11 +120,16 @@ def fetch_anime_list(username: str) -> list[dict]:
 
 
 def format_anime_info(entry: dict | None) -> str:
+    """Build the subtitle line (score + primary genre) for a favorite anime."""
     if not entry:
         return "Favorite Anime"
     score = entry.get("score") or 0
     genres = entry.get("genres") or []
-    first_genre = genres[0].get("name") if genres and isinstance(genres[0], dict) else ""
+    first_genre = (
+        genres[0].get("name")
+        if genres and isinstance(genres[0], dict)
+        else ""
+    )
     if score and first_genre:
         return f"{score}/10 - {first_genre}"
     if score:
@@ -110,7 +139,10 @@ def format_anime_info(entry: dict | None) -> str:
     return "Favorite Anime"
 
 
-def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[dict]:
+def fetch_favorite_anime(
+    username: str, anime_by_id: dict[int, dict]
+) -> list[dict]:
+    """Scrape favorite anime from the MAL profile, with top-scored fallback."""
     favorites = []
     seen_ids = set()
 
@@ -119,9 +151,24 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
         resp = request_with_retry(url)
         soup = BeautifulSoup(resp.text, "html.parser")
 
-        containers = soup.select("#anime_favorites li, ul.favorites-list.anime li")
-        for li in containers:
-            link = li.find("a", href=re.compile(r"/anime/\d+"))
+        candidates = soup.select(
+            "#anime_favorites li, "
+            "ul.favorites-list.anime li, "
+            ".favorites-list.anime .list"
+        )
+        if not candidates:
+            fav_section = soup.select_one(
+                "#anime_favorites, .favorites-list.anime, .fav-slide-outer"
+            )
+            if fav_section:
+                candidates = fav_section.select('a[href*="/anime/"]')
+
+        for item in candidates:
+            link = (
+                item
+                if item.name == "a"
+                else item.find("a", href=re.compile(r"/anime/\d+"))
+            )
             if not link:
                 continue
             match = re.search(r"/anime/(\d+)", link.get("href", ""))
@@ -132,8 +179,8 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
                 continue
             seen_ids.add(mal_id)
 
-            title_el = li.select_one(".title, .data a")
-            img_el = li.find("img")
+            title_el = item.select_one(".title, .data a, span.title")
+            img_el = item.find("img")
             entry = anime_by_id.get(mal_id)
 
             title = ""
@@ -149,6 +196,14 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
             raw_img = ""
             if img_el:
                 raw_img = img_el.get("data-src") or img_el.get("src") or ""
+            if not raw_img and link.get("data-bg"):
+                raw_img = link.get("data-bg", "")
+            if not raw_img and link.get("style"):
+                bg_match = re.search(
+                    r"url\(['\"]?([^'\")]+)['\"]?\)", link.get("style", "")
+                )
+                if bg_match:
+                    raw_img = bg_match.group(1)
             if not raw_img and entry:
                 raw_img = str(entry.get("anime_image_path", ""))
 
@@ -161,7 +216,10 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
             if len(favorites) >= 5:
                 break
     except Exception as exc:
-        print(f"Warning: could not parse profile favorites directly ({exc}). Falling back to top-scored list entries.")
+        print(
+            f"Warning: could not parse profile favorites directly ({exc}). "
+            "Falling back to top-scored list entries."
+        )
 
     if len(favorites) < 5:
         scored = sorted(
@@ -176,8 +234,12 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
             seen_ids.add(mal_id)
             favorites.append({
                 "id": mal_id,
-                "title": truncate(str(entry.get("anime_title", f"Anime #{mal_id}"))),
-                "img": upgrade_cover_url(str(entry.get("anime_image_path", ""))),
+                "title": truncate(
+                    str(entry.get("anime_title", f"Anime #{mal_id}"))
+                ),
+                "img": upgrade_cover_url(
+                    str(entry.get("anime_image_path", ""))
+                ),
                 "info": truncate(format_anime_info(entry), 28),
             })
             if len(favorites) >= 5:
@@ -188,6 +250,7 @@ def fetch_favorite_anime(username: str, anime_by_id: dict[int, dict]) -> list[di
 
 
 def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
+    """Calculate normalized weights (35-100) for the user's top 8 genres."""
     active_entries = [a for a in anime_list if a.get("status") in (1, 2, 3)]
     pool = active_entries if active_entries else anime_list
 
@@ -225,11 +288,16 @@ def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
     return result
 
 
-def generate_css(genres: list[tuple[str, int]], favorites: list[dict], anime_list: list[dict]) -> str:
+def generate_css(
+    genres: list[tuple[str, int]],
+    favorites: list[dict],
+    anime_list: list[dict],
+) -> str:
+    """Generate dynamic-data.css with CSS variables and HD cover overrides."""
     lines = ["html:root {"]
 
     for idx, (label, score) in enumerate(genres[:8], start=1):
-        lines.append(f'  --g{idx}: {score};')
+        lines.append(f"  --g{idx}: {score};")
         lines.append(f'  --g{idx}-label: "{css_escape(label)}";')
 
     for idx, fav in enumerate(favorites[:5], start=1):
