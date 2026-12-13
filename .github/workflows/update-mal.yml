@@ -1,0 +1,39 @@
+name: Update MAL Ghibli Data
+
+on:
+schedule:
+- cron: "0 */6 * * *"
+workflow_dispatch:
+push:
+paths:
+- "scripts/update_mal.py"
+
+permissions:
+contents: write
+
+jobs:
+sync-mal:
+runs-on: ubuntu-latest
+steps:
+- name: Checkout repository
+uses: actions/checkout@v4
+
+  - name: Set up Python
+    uses: actions/setup-python@v5
+    with:
+      python-version: "3.12"
+
+  - name: Install dependencies
+    run: pip install requests beautifulsoup4
+
+  - name: Generate dynamic-data.css for Picol0
+    env:
+      MAL_USERNAME: Picol0
+    run: python scripts/update_mal.py
+
+  - name: Commit and push updated CSS
+    run: |
+      git config user.name "github-actions[bot]"
+      git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      git add dynamic-data.css
+      git diff --staged --quiet || (git commit -m "Sync MAL profile data for Picol0" && git push)
