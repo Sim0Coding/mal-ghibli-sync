@@ -1,3 +1,4 @@
+import math
 import os
 import re
 import time
@@ -9,6 +10,7 @@ from bs4 import BeautifulSoup
 
 USERNAME = os.environ.get("MAL_USERNAME", "Picol0")
 OUTPUT_FILE = "dynamic-data.css"
+LABEL_WIDTH = 10
 
 HEADERS = {
     "User-Agent": (
@@ -24,16 +26,20 @@ GENRE_SHORT_MAP = {
     "Supernatural": "SUPERNAT.",
     "Psychological": "PSYCHOL.",
     "Award Winning": "AWARD WIN",
-    "Avant Garde": "AVANTGRD",
+    "Avant Garde": "AVANTGARDE",
     "Boys Love": "BOYS LOVE",
     "Girls Love": "GIRLS LOVE",
 }
 
+RADAR_SLOT_ORDER = [0, 4, 2, 6, 1, 5, 3, 7]
 
-def css_escape(text: str) -> str:
+
+def css_escape(text: str, preserve_padding: bool = False) -> str:
     """Escape special characters for safe CSS string values."""
-    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
-    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+    raw = str(text or "")
+    if not preserve_padding:
+        raw = re.sub(r"\s+", " ", raw).strip()
+    return raw.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def truncate(text: str, max_len: int = 25) -> str:
@@ -66,13 +72,24 @@ def upgrade_cover_url(url: str) -> str:
 
 
 def shorten_genre(name: str) -> str:
-    """Format genre names to fit evenly around the radar chart vertices."""
-    if name in GENRE_SHORT_MAP:
-        return GENRE_SHORT_MAP[name]
-    upper = name.upper()
-    if len(upper) <= 10:
+    """Normalize any genre name to at most LABEL_WIDTH characters."""
+    cleaned = re.sub(r"\s+", " ", str(name or "")).strip()
+    if cleaned in GENRE_SHORT_MAP:
+        return GENRE_SHORT_MAP[cleaned][:LABEL_WIDTH]
+    upper = cleaned.upper()
+    if len(upper) <= LABEL_WIDTH:
         return upper
-    return upper[:9].rstrip() + "."
+    return upper[: LABEL_WIDTH - 1].rstrip() + "."
+
+
+def format_radar_label(label: str, slot: int) -> str:
+    """Pad left/right radar labels to fixed width so alignment never shifts."""
+    clean = label.strip()[:LABEL_WIDTH]
+    if slot in (2, 3, 4):
+        return clean.ljust(LABEL_WIDTH)
+    if slot in (6, 7, 8):
+        return clean.rjust(LABEL_WIDTH)
+    return clean
 
 
 def request_with_retry(url: str, max_retries: int = 4) -> requests.Response:
@@ -250,7 +267,7 @@ def fetch_favorite_anime(
 
 
 def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
-    """Calculate normalized weights (35-100) for the user's top 8 genres."""
+    """Compute balanced, symmetrically arranged radar weights for top 8 genres."""
     active_entries = [a for a in anime_list if a.get("status") in (1, 2, 3)]
     pool = active_entries if active_entries else anime_list
 
@@ -261,31 +278,44 @@ def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
             if name:
                 counts[name] += 1
 
-    defaults = [
-        ("ACTION", 90),
-        ("FANTASY", 82),
-        ("ADVENTURE", 76),
-        ("SLICE LIFE", 68),
-        ("COMEDY", 64),
-        ("SCI-FI", 58),
-        ("DRAMA", 74),
-        ("ROMANCE", 60),
+    fallback_genres = [
+        "ACTION",
+        "FANTASY",
+        "ADVENTURE",
+        "DRAMA",
+        "COMEDY",
+        "SCI-FI",
+        "SLICE LIFE",
+        "ROMANCE",
     ]
 
     if not counts:
-        return defaults
+        ranked = [(name, 92 - i * 5) for i, name in enumerate(fallback_genres)]
+    else:
+        top_eight = counts.most_common(8)
+        max_count = top_eight[0][1] or 1
+        min_count = top_eight[-1][1]
+        used_labels = set()
+        ranked = []
 
-    top_eight = counts.most_common(8)
-    max_count = top_eight[0][1] or 1
-    result = []
-    for name, count in top_eight:
-        normalized = max(35, min(100, round((count / max_count) * 100)))
-        result.append((shorten_genre(name), normalized))
+        for name, count in top_eight:
+            label = shorten_genre(name)
+            used_labels.add(label)
+            if max_count == min_count:
+                score = 78
+            else:
+                ratio = max(0.0, min(1.0, count / max_count))
+                score = round(28 + 68 * math.sqrt(ratio))
+            ranked.append((label, max(25, min(96, score))))
 
-    while len(result) < 8:
-        result.append(defaults[len(result)])
+        for fb in fallback_genres:
+            if len(ranked) >= 8:
+                break
+            if fb not in used_labels:
+                used_labels.add(fb)
+                ranked.append((fb, 25))
 
-    return result
+    return [ranked[idx] for idx in RADAR_SLOT_ORDER]
 
 
 def generate_css(
@@ -296,9 +326,12 @@ def generate_css(
     """Generate dynamic-data.css with CSS variables and HD cover overrides."""
     lines = ["html:root {"]
 
-    for idx, (label, score) in enumerate(genres[:8], start=1):
-        lines.append(f"  --g{idx}: {score};")
-        lines.append(f'  --g{idx}-label: "{css_escape(label)}";')
+    for slot, (label, score) in enumerate(genres[:8], start=1):
+        padded = format_radar_label(label, slot)
+        lines.append(f"  --g{slot}: {score};")
+        lines.append(
+            f'  --g{slot}-label: "{css_escape(padded, preserve_padding=True)}";'
+        )
 
     for idx, fav in enumerate(favorites[:5], start=1):
         if fav.get("img"):
