@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup
 USERNAME = os.environ.get("MAL_USERNAME", "Picol0")
 OUTPUT_FILE = "dynamic-data.css"
 LABEL_WIDTH = 10
+MAX_FAVORITES = 10
 
 HEADERS = {
     "User-Agent": (
@@ -42,7 +43,7 @@ def css_escape(text: str, preserve_padding: bool = False) -> str:
     return raw.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def truncate(text: str, max_len: int = 25) -> str:
+def truncate(text: str, max_len: int = 23) -> str:
     """Shorten long titles so they fit cleanly in the sidebar card."""
     cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
     if len(cleaned) <= max_len:
@@ -114,32 +115,48 @@ def request_with_retry(url: str, max_retries: int = 4) -> requests.Response:
     raise RuntimeError(f"Failed to fetch {url}")
 
 
-def fetch_anime_list(username: str) -> list[dict]:
-    """Fetch all public anime list entries for the given MAL username."""
+def fetch_media_list(username: str, media_type: str) -> list[dict]:
+    """Fetch all public animelist or mangalist entries for the MAL username."""
     items = []
     offset = 0
-    while True:
-        url = (
-            f"https://myanimelist.net/animelist/{username}/load.json"
-            f"?status=7&offset={offset}"
-        )
-        resp = request_with_retry(url)
-        batch = resp.json()
-        if not isinstance(batch, list) or not batch:
-            break
-        items.extend(batch)
-        if len(batch) < 300:
-            break
-        offset += 300
-        time.sleep(1.5)
-    print(f"Fetched {len(items)} anime entries for {username}.")
+    list_path = "animelist" if media_type == "anime" else "mangalist"
+    try:
+        while True:
+            url = (
+                f"https://myanimelist.net/{list_path}/{username}/load.json"
+                f"?status=7&offset={offset}"
+            )
+            resp = request_with_retry(url)
+            batch = resp.json()
+            if not isinstance(batch, list) or not batch:
+                break
+            items.extend(batch)
+            if len(batch) < 300:
+                break
+            offset += 300
+            time.sleep(1.5)
+    except Exception as exc:
+        print(f"Warning: could not fetch {list_path} for {username} ({exc}).")
+    print(f"Fetched {len(items)} {media_type} entries for {username}.")
     return items
 
 
-def format_anime_info(entry: dict | None) -> str:
-    """Build the subtitle line (score + primary genre) for a favorite anime."""
+def fetch_profile_soup(username: str) -> BeautifulSoup | None:
+    """Fetch and parse the user's MAL profile page once."""
+    try:
+        url = f"https://myanimelist.net/profile/{username}"
+        resp = request_with_retry(url)
+        return BeautifulSoup(resp.text, "html.parser")
+    except Exception as exc:
+        print(f"Warning: could not fetch profile page ({exc}).")
+        return None
+
+
+def format_media_info(entry: dict | None, media_type: str) -> str:
+    """Build the subtitle line (score + primary genre) for a favorite entry."""
+    default_label = "Favorite Anime" if media_type == "anime" else "Favorite Manga"
     if not entry:
-        return "Favorite Anime"
+        return default_label
     score = entry.get("score") or 0
     genres = entry.get("genres") or []
     first_genre = (
@@ -153,42 +170,51 @@ def format_anime_info(entry: dict | None) -> str:
         return f"{score}/10 - Favorite"
     if first_genre:
         return f"Favorite - {first_genre}"
-    return "Favorite Anime"
+    return default_label
 
 
-def fetch_favorite_anime(
-    username: str, anime_by_id: dict[int, dict]
+def extract_favorites(
+    soup: BeautifulSoup | None,
+    media_type: str,
+    entries_by_id: dict[int, dict],
 ) -> list[dict]:
-    """Scrape favorite anime from the MAL profile, with top-scored fallback."""
+    """Extract up to 10 favorite anime or manga from profile + list fallback."""
+    id_key = "anime_id" if media_type == "anime" else "manga_id"
+    title_key = "anime_title" if media_type == "anime" else "manga_title"
+    img_key = "anime_image_path" if media_type == "anime" else "manga_image_path"
+    href_re = re.compile(rf"/{media_type}/(\d+)")
+
     favorites = []
     seen_ids = set()
 
-    try:
-        url = f"https://myanimelist.net/profile/{username}"
-        resp = request_with_retry(url)
-        soup = BeautifulSoup(resp.text, "html.parser")
-
+    if soup is not None:
         candidates = soup.select(
-            "#anime_favorites li, "
-            "ul.favorites-list.anime li, "
-            ".favorites-list.anime .list"
+            f"#{media_type}_favorites li, "
+            f"ul.favorites-list.{media_type} li, "
+            f".favorites-list.{media_type} .list"
         )
         if not candidates:
             fav_section = soup.select_one(
-                "#anime_favorites, .favorites-list.anime, .fav-slide-outer"
+                f"#{media_type}_favorites, .favorites-list.{media_type}"
             )
             if fav_section:
-                candidates = fav_section.select('a[href*="/anime/"]')
+                candidates = fav_section.select(f'a[href*="/{media_type}/"]')
+
+        if not candidates:
+            for heading in soup.select(".user-favorites h5, .favorites h5"):
+                if media_type in heading.get_text(" ", strip=True).lower():
+                    container = heading.find_next_sibling()
+                    if container:
+                        candidates = container.select(
+                            f'li, a[href*="/{media_type}/"]'
+                        )
+                        break
 
         for item in candidates:
-            link = (
-                item
-                if item.name == "a"
-                else item.find("a", href=re.compile(r"/anime/\d+"))
-            )
+            link = item if item.name == "a" else item.find("a", href=href_re)
             if not link:
                 continue
-            match = re.search(r"/anime/(\d+)", link.get("href", ""))
+            match = href_re.search(link.get("href", ""))
             if not match:
                 continue
             mal_id = int(match.group(1))
@@ -198,7 +224,7 @@ def fetch_favorite_anime(
 
             title_el = item.select_one(".title, .data a, span.title")
             img_el = item.find("img")
-            entry = anime_by_id.get(mal_id)
+            entry = entries_by_id.get(mal_id)
 
             title = ""
             if title_el and title_el.get_text(strip=True):
@@ -208,7 +234,7 @@ def fetch_favorite_anime(
             elif img_el and img_el.get("alt"):
                 title = img_el.get("alt")
             elif entry:
-                title = str(entry.get("anime_title", ""))
+                title = str(entry.get(title_key, ""))
 
             raw_img = ""
             if img_el:
@@ -222,54 +248,48 @@ def fetch_favorite_anime(
                 if bg_match:
                     raw_img = bg_match.group(1)
             if not raw_img and entry:
-                raw_img = str(entry.get("anime_image_path", ""))
+                raw_img = str(entry.get(img_key, ""))
 
             favorites.append({
                 "id": mal_id,
-                "title": truncate(title or f"Anime #{mal_id}"),
+                "title": truncate(title or f"{media_type.title()} #{mal_id}"),
                 "img": upgrade_cover_url(raw_img),
-                "info": truncate(format_anime_info(entry), 28),
+                "info": truncate(format_media_info(entry, media_type), 26),
             })
-            if len(favorites) >= 5:
+            if len(favorites) >= MAX_FAVORITES:
                 break
-    except Exception as exc:
-        print(
-            f"Warning: could not parse profile favorites directly ({exc}). "
-            "Falling back to top-scored list entries."
-        )
 
-    if len(favorites) < 5:
+    if len(favorites) < MAX_FAVORITES:
         scored = sorted(
-            anime_by_id.values(),
+            entries_by_id.values(),
             key=lambda x: (x.get("score") or 0, x.get("status") == 2),
             reverse=True,
         )
         for entry in scored:
-            mal_id = entry.get("anime_id")
-            if not mal_id or mal_id in seen_ids:
+            mal_id = entry.get(id_key)
+            if not mal_id or int(mal_id) in seen_ids:
                 continue
+            mal_id = int(mal_id)
             seen_ids.add(mal_id)
             favorites.append({
                 "id": mal_id,
                 "title": truncate(
-                    str(entry.get("anime_title", f"Anime #{mal_id}"))
+                    str(entry.get(title_key, f"{media_type.title()} #{mal_id}"))
                 ),
-                "img": upgrade_cover_url(
-                    str(entry.get("anime_image_path", ""))
-                ),
-                "info": truncate(format_anime_info(entry), 28),
+                "img": upgrade_cover_url(str(entry.get(img_key, ""))),
+                "info": truncate(format_media_info(entry, media_type), 26),
             })
-            if len(favorites) >= 5:
+            if len(favorites) >= MAX_FAVORITES:
                 break
 
-    print(f"Prepared {len(favorites)} favorite anime entries.")
+    print(f"Prepared {len(favorites)} favorite {media_type} entries.")
     return favorites
 
 
-def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
+def compute_top_genres(media_list: list[dict]) -> list[tuple[str, int]]:
     """Compute balanced, symmetrically arranged radar weights for top 8 genres."""
-    active_entries = [a for a in anime_list if a.get("status") in (1, 2, 3)]
-    pool = active_entries if active_entries else anime_list
+    active_entries = [a for a in media_list if a.get("status") in (1, 2, 3)]
+    pool = active_entries if active_entries else media_list
 
     counts = Counter()
     for entry in pool:
@@ -318,13 +338,13 @@ def compute_top_genres(anime_list: list[dict]) -> list[tuple[str, int]]:
     return [ranked[idx] for idx in RADAR_SLOT_ORDER]
 
 
-def generate_css(
+def emit_variable_block(
+    selector: str,
     genres: list[tuple[str, int]],
     favorites: list[dict],
-    anime_list: list[dict],
-) -> str:
-    """Generate dynamic-data.css with CSS variables and HD cover overrides."""
-    lines = ["html:root {"]
+) -> list[str]:
+    """Format a CSS variable block for radar genres and 10 favorites."""
+    lines = [f"{selector} {{"]
 
     for slot, (label, score) in enumerate(genres[:8], start=1):
         padded = format_radar_label(label, slot)
@@ -333,24 +353,66 @@ def generate_css(
             f'  --g{slot}-label: "{css_escape(padded, preserve_padding=True)}";'
         )
 
-    for idx, fav in enumerate(favorites[:5], start=1):
-        if fav.get("img"):
-            lines.append(f'  --fav-{idx}-img: url("{fav["img"]}");')
-        lines.append(f'  --fav-{idx}-title: "{css_escape(fav["title"])}";')
-        lines.append(f'  --fav-{idx}-info: "{css_escape(fav["info"])}";')
+    for idx in range(1, MAX_FAVORITES + 1):
+        if idx <= len(favorites):
+            fav = favorites[idx - 1]
+            img_val = f'url("{fav["img"]}")' if fav.get("img") else "none"
+            title_val = css_escape(fav["title"])
+            info_val = css_escape(fav["info"])
+        else:
+            img_val = "none"
+            title_val = "-"
+            info_val = ""
+        lines.append(f"  --fav-{idx}-img: {img_val};")
+        lines.append(f'  --fav-{idx}-title: "{title_val}";')
+        lines.append(f'  --fav-{idx}-info: "{info_val}";')
 
     lines.append("}")
+    return lines
+
+
+def generate_css(
+    anime_genres: list[tuple[str, int]],
+    anime_favorites: list[dict],
+    anime_list: list[dict],
+    manga_genres: list[tuple[str, int]],
+    manga_favorites: list[dict],
+    manga_list: list[dict],
+) -> str:
+    """Generate dynamic-data.css for both animelist and mangalist."""
+    lines = []
+    lines.extend(emit_variable_block("html:root", anime_genres, anime_favorites))
+    lines.append("")
+    lines.extend(
+        emit_variable_block(
+            'body.manga, body[data-work="manga"], body:has(.status-button.reading)',
+            manga_genres,
+            manga_favorites,
+        )
+    )
     lines.append("")
 
-    seen_covers = set()
+    seen_anime = set()
     for entry in anime_list:
         aid = entry.get("anime_id")
         img = upgrade_cover_url(str(entry.get("anime_image_path", "")))
-        if not aid or not img or aid in seen_covers:
+        if not aid or not img or aid in seen_anime:
             continue
-        seen_covers.add(aid)
+        seen_anime.add(aid)
         lines.append(
             f'.list-table .list-table-data .data.image .link[href^="/anime/{aid}/"]::after'
+            f'{{background-image:url("{img}");}}'
+        )
+
+    seen_manga = set()
+    for entry in manga_list:
+        mid = entry.get("manga_id")
+        img = upgrade_cover_url(str(entry.get("manga_image_path", "")))
+        if not mid or not img or mid in seen_manga:
+            continue
+        seen_manga.add(mid)
+        lines.append(
+            f'.list-table .list-table-data .data.image .link[href^="/manga/{mid}/"]::after'
             f'{{background-image:url("{img}");}}'
         )
 
@@ -358,15 +420,35 @@ def generate_css(
 
 
 def main() -> None:
-    anime_list = fetch_anime_list(USERNAME)
+    anime_list = fetch_media_list(USERNAME, "anime")
+    manga_list = fetch_media_list(USERNAME, "manga")
+    profile_soup = fetch_profile_soup(USERNAME)
+
     anime_by_id = {
         int(entry["anime_id"]): entry
         for entry in anime_list
         if entry.get("anime_id") is not None
     }
-    favorites = fetch_favorite_anime(USERNAME, anime_by_id)
-    genres = compute_top_genres(anime_list)
-    css_output = generate_css(genres, favorites, anime_list)
+    manga_by_id = {
+        int(entry["manga_id"]): entry
+        for entry in manga_list
+        if entry.get("manga_id") is not None
+    }
+
+    anime_favorites = extract_favorites(profile_soup, "anime", anime_by_id)
+    manga_favorites = extract_favorites(profile_soup, "manga", manga_by_id)
+
+    anime_genres = compute_top_genres(anime_list)
+    manga_genres = compute_top_genres(manga_list)
+
+    css_output = generate_css(
+        anime_genres,
+        anime_favorites,
+        anime_list,
+        manga_genres,
+        manga_favorites,
+        manga_list,
+    )
 
     with open(OUTPUT_FILE, "w", encoding="utf-8") as f:
         f.write(css_output)
