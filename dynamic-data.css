@@ -52,17 +52,17 @@ body.manga, body[data-work="manga"], body:has(.status-button.reading) {
   --g1-label: "ACTION";
   --g2: 69;
   --g2-label: "COMEDY    ";
-  --g3: 76;
+  --g3: 75;
   --g3-label: "ROMANCE   ";
-  --g4: 67;
+  --g4: 69;
   --g4-label: "AWARD WIN ";
-  --g5: 95;
+  --g5: 94;
   --g5-label: "FANTASY";
-  --g6: 67;
+  --g6: 69;
   --g6-label: "     DRAMA";
-  --g7: 73;
+  --g7: 74;
   --g7-label: " ADVENTURE";
-  --g8: 61;
+  --g8: 60;
   --g8-label: " SUPERNAT.";
   --fav-1-img: url("https://cdn.myanimelist.net/images/manga/1/324690.jpg");
   --fav-1-title: "Kokou no Hito";
@@ -664,6 +664,7 @@ body.manga, body[data-work="manga"], body:has(.status-button.reading) {
 .list-table .list-table-data .data.image .link[href^="/manga/120177/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/226205.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/656/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/1/259070.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/132678/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/1/239756.jpg");}
+.list-table .list-table-data .data.image .link[href^="/manga/642/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/2/188925.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/131924/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/1/243105.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/100035/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/190005.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/122392/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/223116.jpg");}
