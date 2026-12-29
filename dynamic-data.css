@@ -705,6 +705,7 @@ body.manga, body[data-work="manga"], body:has(.status-button.reading) {
 .list-table .list-table-data .data.image .link[href^="/manga/33297/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/2/181438.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/113958/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/212091.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/108407/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/2/270155.jpg");}
+.list-table .list-table-data .data.image .link[href^="/manga/688/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/1/71227.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/1224/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/2/52283.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/114006/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/213119.jpg");}
 .list-table .list-table-data .data.image .link[href^="/manga/481/"]::after{background-image:url("https://cdn.myanimelist.net/images/manga/3/170572.jpg");}
